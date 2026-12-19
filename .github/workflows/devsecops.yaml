@@ -74,7 +74,7 @@ jobs:
         run: docker build -t logixportal:${{ github.sha }} ./frontend
 
       - name: Escanear Backend con Trivy (CRITICAL)
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "logixpay-api:${{ github.sha }}"
           format: "table"
@@ -84,7 +84,7 @@ jobs:
           severity: "CRITICAL"
 
       - name: Escanear Frontend con Trivy (CRITICAL)
-        uses: aquasecurity/trivy-action@v0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "logixportal:${{ github.sha }}"
           format: "table"
