@@ -58,7 +58,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref LogixVPC
-      AvailabilityZone: us-east-1a
+      AvailabilityZone: !Select [0, !GetAZs ''] # primera AZ
       CidrBlock: 10.20.1.0/24
       MapPublicIpOnLaunch: true
       Tags:
@@ -69,7 +69,7 @@ Resources:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref LogixVPC
-      AvailabilityZone: us-east-1b
+      AvailabilityZone: !Select [1, !GetAZs ''] # Segunda AZ
       CidrBlock: 10.20.2.0/24
       MapPublicIpOnLaunch: true
       Tags:
@@ -177,46 +177,6 @@ Resources:
       Type: String
       Value: !Ref AppSecretPassword
       Description: 'Credencial de aplicacion gestionada fuera del codigo fuente'
-
-  # Rol IAM de mínimo privilegio (sin permisos de borrar S3 ni tocar IAM)
-  AppNodeRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: !Sub '${EnvironmentName}-logix-node-role'
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ec2.amazonaws.com
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: LogixLeastPrivilegePolicy
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Sid: ReadAppSSMParam
-                Effect: Allow
-                Action:
-                  - ssm:GetParameter
-                  - ssm:GetParameters
-                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finlogix/${EnvironmentName}/*'
-              - Sid: ReadOnlyArtifactsBucket
-                Effect: Allow
-                Action:
-                  - s3:GetObject
-                  - s3:ListBucket
-                Resource:
-                  - !GetAtt ArtifactsBucket.Arn
-                  - !Sub '${ArtifactsBucket.Arn}/*'
-
-  AppNodeInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      InstanceProfileName: !Sub '${EnvironmentName}-logix-instance-profile'
-      Roles:
-        - !Ref AppNodeRole
-
   # =========================================================================
   # 4. APPLICATION LOAD BALANCER Y TARGET GROUPS (Multi-AZ)
   # =========================================================================
@@ -297,7 +257,7 @@ Resources:
       SubnetId: !Ref PublicSubnetA
       SecurityGroupIds:
         - !Ref AppNodesSecurityGroup
-      IamInstanceProfile: !Ref AppNodeInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       Tags:
         - Key: Name
           Value: !Sub '${EnvironmentName}-logix-node-az1'
@@ -365,7 +325,7 @@ Resources:
       SubnetId: !Ref PublicSubnetB
       SecurityGroupIds:
         - !Ref AppNodesSecurityGroup
-      IamInstanceProfile: !Ref AppNodeInstanceProfile
+      IamInstanceProfile: LabInstanceProfile
       Tags:
         - Key: Name
           Value: !Sub '${EnvironmentName}-logix-node-az2'
