@@ -51,7 +51,7 @@ jobs:
       - name: Auditar seguridad con Checkov
         run: |
           pip install Checkov
-          checkov -f infra/template.yaml --framework cloudformation --check CKV_AWS_24, CKV_AWS_25
+          checkov -f infra/template.yaml --framework cloudformation --check CKV_AWS_24 --check CKV_AWS_25
 
   # =========================================================================
   # GATE 3: Escaneo de Vulnerabilidades en Imágenes Docker (Trivy)
