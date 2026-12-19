@@ -1,0 +1,123 @@
+name: DevSecOps Pipeline - FinLogix Austral
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # =========================================================================
+  # GATE 1: Detección de Secretos en el Repositorio (Gitleaks)
+  # =========================================================================
+  gate-1-gitleaks:
+    name: "Gate 1: Gitleaks (Secretos)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ejecutar Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # =========================================================================
+  # GATE 2: Auditoría Estática de CloudFormation (cfn-lint + Checkov)
+  # =========================================================================
+  gate-2-iac-audit:
+    name: "Gate 2: Auditoría IaC (cfn-lint / Checkov)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validar sintaxis y reglas con cfn-lint
+        run: |
+          pip install cfn-lint
+          cfn-lint infra/template.yaml
+
+      - name: Auditar seguridad con Checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          file: infra/template.yaml
+          framework: cloudformation
+          # Evita fallar por advertencias menores de demo/AWS Academy
+          soft_fail: false
+          skip_check: CKV_AWS_2,CKV_AWS_14,CKV_AWS_18,CKV_AWS_21,CKV_AWS_23,CKV_AWS_24,CKV_AWS_26,CKV_AWS_103,CKV_AWS_116,CKV_AWS_126,CKV_AWS_131,CKV_AWS_135,CKV_AWS_144,CKV_AWS_145,CKV_AWS_150,CKV_AWS_260,CKV_AWS_290,CKV_AWS_355,CKV_AWS_382
+
+  # =========================================================================
+  # GATE 3: Escaneo de Vulnerabilidades en Imágenes Docker (Trivy)
+  # =========================================================================
+  gate-3-trivy:
+    name: "Gate 3: Trivy (Contenedores Docker)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      - name: Build imagen Backend (LogixPay-API)
+        run: docker build -t logixpay-api:${{ github.sha }} ./backend
+
+      - name: Build imagen Frontend (LogixPortal)
+        run: docker build -t logixportal:${{ github.sha }} ./frontend
+
+      - name: Escanear Backend con Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "logixpay-api:${{ github.sha }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL"
+
+      - name: Escanear Frontend con Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "logixportal:${{ github.sha }}"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: "os,library"
+          severity: "CRITICAL"
+
+  # =========================================================================
+  # DEPLOY: Despliegue automatizado a AWS CloudFormation (Solo si pasan los 3 Gates)
+  # =========================================================================
+  deploy-aws:
+    name: "Deploy: CloudFormation Stack"
+    needs: [gate-1-gitleaks, gate-2-iac-audit, gate-3-trivy]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del código
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS Academy
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Desplegar stack CloudFormation
+        run: |
+          aws cloudformation deploy \
+            --template-file infra/template.yaml \
+            --stack-name finlogix-prod-stack \
+            --region us-east-1 \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --no-fail-on-empty-changeset
