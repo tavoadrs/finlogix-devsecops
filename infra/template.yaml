@@ -150,7 +150,11 @@ Resources:
         - IpProtocol: -1
           CidrIp: 0.0.0.0/0
           Description: 'Salida para descargar paquetes, imagenes y consultar SSM'
-
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+          Description: 'Prueba Shift-Left - puerto admin abierto'
   # =========================================================================
   # 3. ALMACENAMIENTO, SECRETOS Y AUDITORIA (S3, SSM, IAM, CloudTrail)
   # =========================================================================
