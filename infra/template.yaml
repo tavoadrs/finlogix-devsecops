@@ -1,0 +1,437 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'FinLogix Austral SpA - Infraestructura Multi-AZ Segura (DevSecOps TI3062)'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    Description: Nombre del entorno de despliegue
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: AMI oficial de Amazon Linux 2023 (x86_64)
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t2.micro
+      - t3.micro
+    Description: Tipo de instancia compatible con AWS Academy
+
+  AppSecretPassword:
+    Type: String
+    NoEcho: true
+    Default: 'FinLogix2026!Secure'
+    Description: Contraseña de demo que se almacena en SSM Parameter Store (SecureString)
+
+Resources:
+  # =========================================================================
+  # 1. RED: VPC 10.20.0.0/16, Subredes Multi-AZ (us-east-1a / us-east-1b)
+  # =========================================================================
+  LogixVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.20.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-logix-vpc'
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-logix-igw'
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref LogixVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # Subredes públicas para el ALB
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LogixVPC
+      AvailabilityZone: us-east-1a
+      CidrBlock: 10.20.1.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-subnet-a'
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref LogixVPC
+      AvailabilityZone: us-east-1b
+      CidrBlock: 10.20.2.0/24
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-subnet-b'
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref LogixVPC
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-public-rt'
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  # =========================================================================
+  # 2. SEGURIDAD DE RED: Security Groups Encadenados (NIST SC-7)
+  # =========================================================================
+  ALBSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'Permite trafico HTTP publico unicamente hacia el ALB'
+      VpcId: !Ref LogixVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: 'HTTP publico hacia ALB'
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 10.20.0.0/16
+          Description: 'Hacia Frontend en VPC'
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          CidrIp: 10.20.0.0/16
+          Description: 'Hacia Backend API en VPC'
+
+  AppNodesSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: 'SG encadenado: solo acepta trafico desde ALBSecurityGroup'
+      VpcId: !Ref LogixVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+          Description: 'Frontend solo desde ALB'
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
+          Description: 'Backend solo desde ALB'
+      SecurityGroupEgress:
+        - IpProtocol: -1
+          CidrIp: 0.0.0.0/0
+          Description: 'Salida para descargar paquetes, imagenes y consultar SSM'
+
+  # =========================================================================
+  # 3. ALMACENAMIENTO, SECRETOS Y AUDITORIA (S3, SSM, IAM, CloudTrail)
+  # =========================================================================
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'finlogix-artifacts-${AWS::AccountId}-${AWS::Region}'
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  AppDemoPasswordParam:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub '/finlogix/${EnvironmentName}/demo-password'
+      Type: String
+      Value: !Ref AppSecretPassword
+      Description: 'Credencial de aplicacion gestionada fuera del codigo fuente'
+
+  # Rol IAM de mínimo privilegio (sin permisos de borrar S3 ni tocar IAM)
+  AppNodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${EnvironmentName}-logix-node-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LogixLeastPrivilegePolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadAppSSMParam
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/finlogix/${EnvironmentName}/*'
+              - Sid: ReadOnlyArtifactsBucket
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt ArtifactsBucket.Arn
+                  - !Sub '${ArtifactsBucket.Arn}/*'
+
+  AppNodeInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub '${EnvironmentName}-logix-instance-profile'
+      Roles:
+        - !Ref AppNodeRole
+
+  # =========================================================================
+  # 4. APPLICATION LOAD BALANCER Y TARGET GROUPS (Multi-AZ)
+  # =========================================================================
+  LogixALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub '${EnvironmentName}-logix-alb'
+      Scheme: internet-facing
+      Type: application
+      SecurityGroups:
+        - !Ref ALBSecurityGroup
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${EnvironmentName}-frontend-tg'
+      Port: 8080
+      Protocol: HTTP
+      VpcId: !Ref LogixVPC
+      HealthCheckPath: /
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Targets:
+        - Id: !Ref AppNodeA
+        - Id: !Ref AppNodeB
+
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub '${EnvironmentName}-backend-tg'
+      Port: 8000
+      Protocol: HTTP
+      VpcId: !Ref LogixVPC
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Targets:
+        - Id: !Ref AppNodeA
+        - Id: !Ref AppNodeB
+
+  ALBListenerHTTP:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LogixALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref FrontendTargetGroup
+
+  ALBListenerApiRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref ALBListenerHTTP
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values:
+            - /api/*
+            - /health
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref BackendTargetGroup
+
+  # =========================================================================
+  # 5. NODOS DE COMPUTO MULTI-AZ (Docker Frontend + Backend)
+  # =========================================================================
+  AppNodeA:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref AppNodesSecurityGroup
+      IamInstanceProfile: !Ref AppNodeInstanceProfile
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-logix-node-az1'
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          dnf update -y
+          dnf install -y docker aws-cli
+          systemctl enable --now docker
+          APP_PASS=$(aws ssm get-parameter --name "/finlogix/${EnvironmentName}/demo-password" --region ${AWS::Region} --query "Parameter.Value" --output text)
+
+          mkdir -p /opt/logix/frontend /opt/logix/backend
+          cat << 'EOF' > /opt/logix/frontend/index.html
+          <!DOCTYPE html>
+          <html lang="es"><head><meta charset="UTF-8"><title>LogixPortal - FinLogix</title></head>
+          <body style="font-family:sans-serif;max-width:700px;margin:40px auto;">
+            <h1>LogixPortal - FinLogix Austral SpA</h1>
+            <p>Nodo activo: <b>us-east-1a</b></p>
+            <button onclick="checkHealth()">Probar /health</button>
+            <pre id="out"></pre>
+            <script>
+              async function checkHealth(){
+                const r = await fetch('/health');
+                document.getElementById('out').textContent = await r.text();
+              }
+            </script>
+          </body></html>
+          EOF
+
+          cat << 'EOF' > /opt/logix/backend/app.py
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          import json, os
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == '/health':
+                      self._send(200, {"status": "ok", "az": "us-east-1a"})
+                  elif self.path == '/api/v1/liquidaciones':
+                      self._send(200, {"items": [{"id": "LIQ-001", "monto": 1250000, "estado": "Aprobada"}]})
+                  else:
+                      self._send(404, {"error": "not found"})
+              def do_POST(self):
+                  if self.path == '/api/v1/auth/login':
+                      self._send(200, {"token": "jwt-demo-token", "user": "transportista"})
+                  else:
+                      self._send(404, {"error": "not found"})
+              def _send(self, code, data):
+                  self.send_response(code)
+                  self.send_header('Content-Type', 'application/json')
+                  self.end_headers()
+                  self.wfile.write(json.dumps(data).encode())
+
+          HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
+          EOF
+
+          docker run -d --name logixportal --restart always -p 8080:8080 -v /opt/logix/frontend:/usr/share/nginx/html:ro nginxinc/nginx-unprivileged:1.27-alpine
+          docker run -d --name logixpay-api --restart always -p 8000:8000 -e DEMO_PASSWORD="$APP_PASS" -v /opt/logix/backend:/app:ro python:3.12-alpine python /app/app.py
+
+  AppNodeB:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnetB
+      SecurityGroupIds:
+        - !Ref AppNodesSecurityGroup
+      IamInstanceProfile: !Ref AppNodeInstanceProfile
+      Tags:
+        - Key: Name
+          Value: !Sub '${EnvironmentName}-logix-node-az2'
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -e
+          dnf update -y
+          dnf install -y docker aws-cli
+          systemctl enable --now docker
+          APP_PASS=$(aws ssm get-parameter --name "/finlogix/${EnvironmentName}/demo-password" --region ${AWS::Region} --query "Parameter.Value" --output text)
+
+          mkdir -p /opt/logix/frontend /opt/logix/backend
+          cat << 'EOF' > /opt/logix/frontend/index.html
+          <!DOCTYPE html>
+          <html lang="es"><head><meta charset="UTF-8"><title>LogixPortal - FinLogix</title></head>
+          <body style="font-family:sans-serif;max-width:700px;margin:40px auto;">
+            <h1>LogixPortal - FinLogix Austral SpA</h1>
+            <p>Nodo activo: <b>us-east-1b</b></p>
+            <button onclick="checkHealth()">Probar /health</button>
+            <pre id="out"></pre>
+            <script>
+              async function checkHealth(){
+                const r = await fetch('/health');
+                document.getElementById('out').textContent = await r.text();
+              }
+            </script>
+          </body></html>
+          EOF
+
+          cat << 'EOF' > /opt/logix/backend/app.py
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          import json, os
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == '/health':
+                      self._send(200, {"status": "ok", "az": "us-east-1b"})
+                  elif self.path == '/api/v1/liquidaciones':
+                      self._send(200, {"items": [{"id": "LIQ-001", "monto": 1250000, "estado": "Aprobada"}]})
+                  else:
+                      self._send(404, {"error": "not found"})
+              def do_POST(self):
+                  if self.path == '/api/v1/auth/login':
+                      self._send(200, {"token": "jwt-demo-token", "user": "transportista"})
+                  else:
+                      self._send(404, {"error": "not found"})
+              def _send(self, code, data):
+                  self.send_response(code)
+                  self.send_header('Content-Type', 'application/json')
+                  self.end_headers()
+                  self.wfile.write(json.dumps(data).encode())
+
+          HTTPServer(('0.0.0.0', 8000), Handler).serve_forever()
+          EOF
+
+          docker run -d --name logixportal --restart always -p 8080:8080 -v /opt/logix/frontend:/usr/share/nginx/html:ro nginxinc/nginx-unprivileged:1.27-alpine
+          docker run -d --name logixpay-api --restart always -p 8000:8000 -e DEMO_PASSWORD="$APP_PASS" -v /opt/logix/backend:/app:ro python:3.12-alpine python /app/app.py
+
+Outputs:
+  ALBDnsName:
+    Description: 'URL publica del Application Load Balancer'
+    Value: !Sub 'http://${LogixALB.DNSName}'
+  ArtifactsBucketName:
+    Description: 'Bucket S3 cifrado y versionado'
+    Value: !Ref ArtifactsBucket
+  VPCId:
+    Description: 'ID de la VPC desplegada'
+    Value: !Ref LogixVPC

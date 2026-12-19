@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+
+<html lang="es">
+
+<head>
+
+  <meta charset="UTF-8" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <title>LogixPortal - FinLogix Austral SpA</title>
+
+  <style>
+
+    body { font-family: Arial, sans-serif; background: #f4f6f9; color: #1f2937; margin: 0; padding: 2rem; }
+
+    .card { max-width: 720px; margin: 0 auto; background: #fff; padding: 1.5rem; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+
+    h1 { margin-top: 0; color: #0f3d66; }
+
+    input { padding: 0.5rem; margin-right: 0.5rem; border: 1px solid #cbd5e1; border-radius: 4px; }
+
+    button { padding: 0.5rem 1rem; background: #0f3d66; color: #fff; border: none; border-radius: 4px; cursor: pointer; }
+
+    button:hover { background: #17538a; }
+
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+
+    th, td { border: 1px solid #e2e8f0; padding: 0.5rem; text-align: left; }
+
+    th { background: #f1f5f9; }
+
+    #status { margin-top: 1rem; font-weight: bold; }
+
+  </style>
+
+</head>
+
+<body>
+
+  <div class="card">
+
+    <h1>LogixPortal - FinLogix Austral SpA</h1>
+
+    <p>Portal de Liquidación y Trazabilidad de Carga</p>
+
+
+
+    <div>
+
+      <input type="text" id="username" placeholder="Usuario" />
+
+      <input type="password" id="password" placeholder="Contraseña" />
+
+      <button onclick="login()">Iniciar sesión</button>
+
+      <button onclick="cargarLiquidaciones()">Ver liquidaciones</button>
+
+    </div>
+
+
+
+    <div id="status"></div>
+
+    <table id="tabla" style="display:none;">
+
+      <thead>
+
+        <tr>
+
+          <th>ID</th>
+
+          <th>Transportista</th>
+
+          <th>Guía</th>
+
+          <th>Monto (CLP)</th>
+
+          <th>Estado</th>
+
+        </tr>
+
+      </thead>
+
+      <tbody id="tbody"></tbody>
+
+    </table>
+
+  </div>
+
+
+
+  <script>
+
+    let jwtToken = "";
+
+
+
+    async function login() {
+
+      const username = document.getElementById("username").value;
+
+      const password = document.getElementById("password").value;
+
+      const status = document.getElementById("status");
+
+      try {
+
+        const res = await fetch("/api/v1/auth/login", {
+
+          method: "POST",
+
+          headers: { "Content-Type": "application/json" },
+
+          body: JSON.stringify({ username, password })
+
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) throw new Error(data.error || "Error de autenticación");
+
+        jwtToken = data.access_token;
+
+        status.textContent = "Autenticación exitosa. Token JWT obtenido.";
+
+        status.style.color = "green";
+
+      } catch (err) {
+
+        status.textContent = "Error: " + err.message;
+
+        status.style.color = "red";
+
+      }
+
+    }
+
+
+
+    async function cargarLiquidaciones() {
+
+      const status = document.getElementById("status");
+
+      const tabla = document.getElementById("tabla");
+
+      const tbody = document.getElementById("tbody");
+
+      try {
+
+        const res = await fetch("/api/v1/liquidaciones", {
+
+          headers: { "Authorization": "Bearer " + jwtToken }
+
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) throw new Error(data.error || "No autorizado");
+
+        tbody.innerHTML = "";
+
+        data.data.forEach(item => {
+
+          tbody.innerHTML += `<tr>
+
+            <td>${item.id}</td>
+
+            <td>${item.transportista}</td>
+
+            <td>${item.guia}</td>
+
+            <td>${item.monto_clp.toLocaleString("es-CL")}</td>
+
+            <td>${item.estado}</td>
+
+          </tr>`;
+
+        });
+
+        tabla.style.display = "table";
+
+        status.textContent = `Liquidaciones cargadas (${data.total}).`;
+
+        status.style.color = "green";
+
+      } catch (err) {
+
+        tabla.style.display = "none";
+
+        status.textContent = "Error: " + err.message;
+
+        status.style.color = "red";
+
+      }
+
+    }
+
+  </script>
+
+</body>
+
+</html>
