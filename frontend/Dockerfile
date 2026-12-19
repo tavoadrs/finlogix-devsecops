@@ -1,7 +1,9 @@
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 
-
-
+#apk upgrade
+USER root
+RUN apk upgrade --no-cache
+USER nginx
 # Copiar configuración endurecida y archivos estáticos
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
