@@ -147,9 +147,9 @@ Resources:
           SourceSecurityGroupId: !Ref ALBSecurityGroup
           Description: 'Backend solo desde ALB'
       SecurityGroupEgress:
-        - IpProtocol: -1
-          CidrIp: 0.0.0.0/0
-          Description: 'Salida para descargar paquetes, imagenes y consultar SSM'
+        #- IpProtocol: -1
+          #CidrIp: 0.0.0.0/0
+          #Description: 'Salida para descargar paquetes, imagenes y consultar SSM'
         - IpProtocol: tcp
           FromPort: 22
           ToPort: 22
